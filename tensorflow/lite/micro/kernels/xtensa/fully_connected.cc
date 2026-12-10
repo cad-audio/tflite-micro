@@ -24,6 +24,7 @@ limitations under the License.
 #include "tensorflow/lite/kernels/internal/tensor_ctypes.h"
 #include "tensorflow/lite/kernels/kernel_util.h"
 #include "tensorflow/lite/micro/kernels/kernel_util.h"
+#include "tensorflow/lite/micro/kernels/xtensa/xtensa.h"
 #include "tensorflow/lite/micro/kernels/xtensa/xtensa_fully_connected.h"
 #include "tensorflow/lite/micro/micro_log.h"
 
@@ -64,6 +65,49 @@ TfLiteStatus Eval(TfLiteContext* context, TfLiteNode* node) {
               break;
             }
             case kTfLiteInt16: {
+#if defined(HIFI3) || defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
+              if (!data.is_per_channel) {
+                const RuntimeShape& output_shape =
+                    tflite::micro::GetTensorShape(output);
+                const int num_batches = FlatSizeSkipDim(
+                    output_shape, output_shape.DimensionsCount() - 1);
+                const int output_depth =
+                    output_shape.Dims(output_shape.DimensionsCount() - 1);
+                const RuntimeShape& filter_shape =
+                    tflite::micro::GetTensorShape(filter);
+                const int filter_dim_count = filter_shape.DimensionsCount();
+                const int accum_depth =
+                    filter_shape.Dims(filter_dim_count - 1);
+                FullyConnectedParams op_params =
+                    FullyConnectedParamsQuantized(data);
+                if (num_batches == 1) {
+                  TF_LITE_ENSURE_EQ(
+                      context,
+                      xa_nn_matXvec_out_stride_sym8sxasym8s_16(
+                          tflite::micro::GetTensorData<int16_t>(output),
+                          tflite::micro::GetTensorData<int8_t>(filter),
+                          tflite::micro::GetTensorData<int8_t>(input),
+                          tflite::micro::GetOptionalTensorData<int32_t>(bias),
+                          output_depth, accum_depth, accum_depth, 1,
+                          op_params.input_offset, op_params.output_multiplier,
+                          op_params.output_shift),
+                      0);
+                } else {
+                  TF_LITE_ENSURE_EQ(
+                      context,
+                      xa_nn_matmul_sym8sxasym8s_sym16s(
+                          tflite::micro::GetTensorData<int16_t>(output),
+                          tflite::micro::GetTensorData<int8_t>(filter),
+                          tflite::micro::GetTensorData<int8_t>(input),
+                          tflite::micro::GetOptionalTensorData<int32_t>(bias),
+                          output_depth, accum_depth, accum_depth, num_batches,
+                          accum_depth, output_depth, 1, op_params.input_offset,
+                          op_params.output_multiplier, op_params.output_shift),
+                      0);
+                }
+                return kTfLiteOk;
+              }
+#endif  // defined(HIFI3) || defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
               tflite::reference_integer_ops::FullyConnected(
                   FullyConnectedParamsQuantized(data),
                   tflite::micro::GetTensorShape(input),
@@ -74,7 +118,7 @@ TfLiteStatus Eval(TfLiteContext* context, TfLiteNode* node) {
                   tflite::micro::GetOptionalTensorData<int32_t>(bias),
                   tflite::micro::GetTensorShape(output),
                   tflite::micro::GetTensorData<int16_t>(output));
-              break;
+              return kTfLiteOk;
             }
             default: {
               MicroPrintf("Output type %s (%d) not supported.",
